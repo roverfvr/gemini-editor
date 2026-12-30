@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Gemini Video Editor MVP</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 860px; margin: 2rem auto; padding: 0 1rem; background: #0f1115; color: #e6e8ef; }
+    label { display: block; margin-top: 0.9rem; font-size: 0.9rem; color: #b8becc; }
+    input, textarea, select, button { width: 100%; padding: 0.65rem; margin-top: 0.35rem; border-radius: 8px; border: 1px solid #2b303c; background: #171a21; color: #fff; box-sizing: border-box; }
+    textarea.json-box { min-height: 240px; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 0.85rem; }
+    button { background: #4f7cff; border: none; font-weight: 600; cursor: pointer; margin-top: 1rem; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
+    .card { background: #151820; border: 1px solid #252a36; border-radius: 12px; padding: 1.25rem; margin-top: 1rem; }
+    video { width: 100%; border-radius: 10px; margin-top: 0.75rem; background: #000; }
+    .status { margin-top: 0.75rem; color: #9fb4ff; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <h1>Gemini Video Editor MVP</h1>
+
+  <form id="planForm" class="card">
+    <label>Gemini API Key (optional if <code>GEMINI_API_KEY</code> is set on server)
+      <input type="password" id="apiKey" placeholder="AIza..." />
+    </label>
+    <div class="row">
+      <label>Model
+        <select id="model">
+          <option value="gemini-helium" selected>gemini-helium</option>
+          <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
+        </select>
+      </label>
+      <label>Output Framing
+        <select id="aspectMode">
+          <option value="keep" selected>Keep original aspect</option>
+          <option value="vertical_9_16">Crop to 9:16 vertical</option>
+        </select>
+      </label>
+    </div>
+    <label>Source Video
+      <input type="file" id="videoFile" accept="video/*" required />
+    </label>
+    <label>Edit Instructions
+      <textarea id="prompt" rows="3" required>Remove dead air, keep the strongest hooks and explanations, and add short captions.</textarea>
+    </label>
+    <label><input type="checkbox" id="burnCaptions" checked style="width:auto; margin-right:0.4rem;" />Burn captions into render</label>
+    <button type="submit" id="planBtn">1. Generate Edit Plan</button>
+    <div class="status" id="status"></div>
+  </form>
+
+  <div id="reviewCard" class="card" style="display:none;">
+    <h2>2. Review & Render</h2>
+    <textarea id="planJson" class="json-box"></textarea>
+    <button id="renderBtn">Render MP4 with FFmpeg</button>
+    <div id="resultArea"></div>
+  </div>
+
+  <script>
+    let currentJobId = null;
+    const statusEl = document.getElementById("status");
+
+    document.getElementById("planForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById("planBtn");
+      btn.disabled = true;
+      statusEl.textContent = "Uploading video & asking Gemini for cut plan...";
+
+      const fd = new FormData();
+      fd.append("api_key", document.getElementById("apiKey").value);
+      fd.append("model", document.getElementById("model").value);
+      fd.append("prompt", document.getElementById("prompt").value);
+      fd.append("video", document.getElementById("videoFile").files[0]);
+
+      try {
+        const res = await fetch("/api/plan", { method: "POST", body: fd });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Plan failed");
+        currentJobId = data.job_id;
+        document.getElementById("planJson").value = JSON.stringify(data.plan, null, 2);
+        document.getElementById("reviewCard").style.display = "block";
+        statusEl.textContent = `Plan ready (${data.duration.toFixed(1)}s source). Review cuts and click Render.`;
+      } catch (err) {
+        statusEl.textContent = "Error: " + err.message;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById("renderBtn").addEventListener("click", async () => {
+      const btn = document.getElementById("renderBtn");
+      btn.disabled = true;
+      statusEl.textContent = "Rendering timeline with FFmpeg...";
+
+      const fd = new FormData();
+      fd.append("plan_json", document.getElementById("planJson").value);
+      fd.append("burn_captions", document.getElementById("burnCaptions").checked);
+      fd.append("aspect_mode", document.getElementById("aspectMode").value);
+
+      try {
+        const res = await fetch(`/api/render/${currentJobId}`, { method: "POST", body: fd });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Render failed");
+        document.getElementById("resultArea").innerHTML = `
+          <video controls src="${data.download_url}?t=${Date.now()}"></video>
+          <p><a href="${data.download_url}" download style="color:#9fb4ff;">Download MP4</a></p>
+        `;
+        statusEl.textContent = "Render complete.";
+      } catch (err) {
+        statusEl.textContent = "Error: " + err.message;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
